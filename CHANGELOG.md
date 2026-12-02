@@ -3,7 +3,7 @@
 All notable changes to the Elk E27 Alarm Engine Integration. Full release notes are on the
 [Releases page](https://github.com/ElkProducts/HACS-Elk-E27/releases).
 
-## [0.5.0] - 2026-12-01
+## [0.5.0] - 2026-12-02
 
 ### Upgrade
 - **Update in HACS and restart Home Assistant.** No re-link, no delete and re-add. Entity
@@ -17,8 +17,12 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
 ### Added
 - The integration now ships its own icon and logo
   ([#213](https://github.com/mitchmitchell/HACS-Elk-E27/pull/213)).
-- After a refused zone bypass, Home Assistant raises a Repairs issue for any zone that was
-  left bypassed or unbypassed ([#187](https://github.com/mitchmitchell/HACS-Elk-E27/pull/187)).
+- After a refused zone bypass (a rejected or missing code, or a condition such as the zone
+  not being ready or not bypassable), Home Assistant raises a Repairs issue for any zone
+  that could not be restored; the action error does not list those zones, so check
+  Repairs. This replaces the old persistent notification. A timeout, unacknowledged write
+  or other panel error is reported in the error only
+  ([#187](https://github.com/mitchmitchell/HACS-Elk-E27/pull/187)).
 
 ### Changed
 - When the panel may or may not have received an arm command (away, stay or night), the
@@ -28,10 +32,17 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
   [#176](https://github.com/mitchmitchell/HACS-Elk-E27/pull/176)).
 
 ### Fixed
-- Bypassing several zones at once now checks every target first. If the command cannot be
-  sent, or only some zones were changed, the integration rolls those changes back
+- Bypassing several zones at once now checks each target first (entity, zone and code
+  format only). If a later command fails, it rolls back the changes it confirmed, and any
+  zone it could not restore is normally listed in the error. After a refused command,
+  unrestored zones are listed on the Repairs issue, not in the error. A zone whose write
+  timed out after the panel applied it is not rolled back or listed, and a rollback error
+  outside the Home Assistant error set can stop the loop without listing zones; those
+  cases will be fixed in 0.5.1
   ([#180](https://github.com/mitchmitchell/HACS-Elk-E27/pull/180),
-  [#186](https://github.com/mitchmitchell/HACS-Elk-E27/pull/186)).
+  [#186](https://github.com/mitchmitchell/HACS-Elk-E27/pull/186),
+  [#216](https://github.com/mitchmitchell/HACS-Elk-E27/issues/216),
+  [#217](https://github.com/mitchmitchell/HACS-Elk-E27/issues/217)).
 - A zone listed on the still-bypassed or still-unbypassed Repairs issue is removed from the
   opposite issue, so a zone is never listed on both
   ([#190](https://github.com/mitchmitchell/HACS-Elk-E27/issues/190),
