@@ -25,14 +25,21 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 import re
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote, urlparse
 
+from linkify_it import LinkifyIt
+from markdown_it import MarkdownIt
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
+
+    from markdown_it.rules_inline import StateInline
+    from markdown_it.token import Token
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NOTES_DIR = Path("docs") / "release-notes"
@@ -50,24 +57,7 @@ ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
-_FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})")
-_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\1).)*?\1")
-_INLINE_LINK = re.compile(
-    r"!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*"
-    r"(?P<imgdest><[^>\n]+>|(?:[^()\s]|\([^)]*\))+)"
-    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
-    r"|\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*"
-    r"(?P<dest><[^>\n]+>|(?:[^()\s]|\([^)]*\))+)"
-    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
-)
-_REF_DEF = re.compile(
-    r"^(?:[ \t]*>[ \t]*|[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*"
-    r" {0,3}\[[^\]]+\]:\s*(?P<dest><[^>]+>|\S+)"
-    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$",
-    re.MULTILINE,
-)
-_AUTOLINK = re.compile(r"<(?P<dest>[a-zA-Z][a-zA-Z0-9+.-]*:[^\s>]+)>")
-_BARE_URL = re.compile(r"(?P<dest>https?://[^\s<>\]\"']+|//[^\s<>\]\"']+)")
+_BARE_SCHEMES = frozenset({"http:", "https:", "//"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,74 +68,170 @@ class LinkUse:
     target: str
 
 
-def _strip_fences(text: str) -> str:
-    """Blank out fenced code blocks while preserving line numbers."""
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    fence: str | None = None
-    for line in lines:
-        newline = "\n" if line.endswith("\n") else ""
-        if fence is not None:
-            if line.lstrip(" ").startswith(fence):
-                fence = None
-            out.append(newline)
-            continue
-        match = _FENCE_OPEN.match(line)
-        if match:
-            fence = match.group(2)
-            out.append(newline)
-            continue
-        out.append(line)
-    return "".join(out)
+def _record_source_span(
+    rule: Callable[[StateInline, Literal[True, False]], bool],
+) -> Callable[[StateInline, Literal[True, False]], bool]:
+    """Wrap an inline rule so each token it adds knows where it began and ended."""
+
+    def recorded(state: StateInline, silent: Literal[True, False]) -> bool:
+        start, before = state.pos, len(state.tokens)
+        matched = rule(state, silent)
+        if matched and not silent:
+            added = state.tokens[before:]
+            if any("start" in token.meta for token in added):
+                added = []
+            for token in added:
+                token.meta.setdefault("start", start)
+                token.meta.setdefault("end", state.pos)
+        return matched
+
+    return recorded
 
 
-def _strip_inline_code(text: str) -> str:
-    """Replace inline code spans with spaces so they are not parsed as links."""
-    return _INLINE_CODE.sub(lambda match: " " * len(match.group(0)), text)
+def _wrap_inline_rules(parser: MarkdownIt) -> None:
+    """Wrap every active inline rule, using only the public ruler API."""
+    ruler = parser.inline.ruler
+    names = ruler.get_active_rules()
+    functions = ruler.getRules("")
+    known = ruler.get_all_rules()
+    if len(names) != len(functions) or not names or not set(names) <= set(known):
+        msg = "markdown-it inline rules changed shape"
+        raise RuntimeError(msg)
+    wrappers = [_record_source_span(fn) for fn in functions]
+    for name, wrapper in zip(names, wrappers, strict=True):
+        ruler.at(name, wrapper)
+    if ruler.getRules("") != wrappers:
+        msg = "every active inline rule must record its source span"
+        raise RuntimeError(msg)
 
 
-def _destination(raw: str) -> str:
-    """Return the URL from a markdown destination, without angles or a title."""
-    text = raw.strip()
-    if text.startswith("<") and text.endswith(">"):
-        return text[1:-1].strip()
-    return text.split()[0] if text else text
+@cache
+def _parser() -> MarkdownIt:
+    """
+    Return the CommonMark parser, with the GitHub table and strike rules.
+
+    Every destination is accepted and kept as written, so a ``file:`` or
+    ``javascript:`` link is still a link to check. Each inline token records its
+    offset in the source, because the parser normalizes the text it keeps.
+    """
+    parser = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+    parser.validateLink = lambda _url: True
+    parser.normalizeLink = lambda url: url
+    parser.normalizeLinkText = lambda url: url
+    _wrap_inline_rules(parser)
+    return parser
 
 
-def _line_at(text: str, index: int) -> int:
-    return text.count("\n", 0, index) + 1
+@cache
+def _bare_url_finder() -> LinkifyIt:
+    """Return the finder that spots URLs written out in text."""
+    return LinkifyIt()
 
 
-def _trim_bare_url(raw: str) -> str:
-    """Strip punctuation that commonly follows a bare URL in prose."""
-    return raw.rstrip(".,;:'\")")
+def _bare_urls(text: str) -> Iterator[tuple[int, str]]:
+    """Yield (offset, URL) for each bare URL written out in ``text``."""
+    for match in _bare_url_finder().match(text) or ():
+        if match.schema in _BARE_SCHEMES:
+            yield match.index, match.raw
+
+
+def _source_start_line(token: Token) -> int:
+    """Return the 1-based source line where a block token begins."""
+    span = token.map
+    if span is None:
+        msg = f"{token.type} token is missing its source map"
+        raise RuntimeError(msg)
+    return span[0] + 1
+
+
+def _uses_in_children(
+    children: Sequence[Token], first: int, source: str
+) -> Iterator[LinkUse]:
+    """Yield destinations from one sequence of inline children."""
+    position = 0
+    skip_autolink_text = 0
+    for child in children:
+        position = child.meta.get("start", position)
+        line = first + source.count("\n", 0, position)
+        if child.type == "link_open":
+            yield LinkUse(line, str(child.attrGet("href")))
+            if child.markup == "autolink":
+                skip_autolink_text += 1
+        elif child.type == "link_close":
+            if child.markup == "autolink" and skip_autolink_text:
+                skip_autolink_text -= 1
+        elif child.type == "image":
+            yield LinkUse(line, str(child.attrGet("src")))
+            yield from _uses_in_children(child.children or (), line, child.content)
+        elif child.type == "html_inline" or (
+            child.type == "text" and not skip_autolink_text
+        ):
+            for offset, url in _bare_urls(child.content):
+                at = line
+                if child.type == "html_inline":
+                    at += child.content.count("\n", 0, offset)
+                yield LinkUse(at, url)
+        position = child.meta.get("end", position)
+
+
+def _inline_uses(token: Token) -> Iterator[LinkUse]:
+    """Yield the link destinations and bare URLs of one inline token."""
+    yield from _uses_in_children(
+        token.children or (), _source_start_line(token), token.content
+    )
+
+
+def collect_link_uses(text: str) -> list[LinkUse]:
+    """
+    Return every link destination and bare URL from the Markdown in ``text``.
+
+    Duplicates are kept, in source order. ``iter_link_targets`` sorts and
+    deduplicates this list. The text is parsed as CommonMark, so containers
+    and code blocks decide what is a link: inline links, images, autolinks and
+    reference definitions (including unused ones) are destinations, and code
+    spans and code blocks are not. A bare ``http://``, ``https://`` or ``//``
+    URL in any other text, including raw HTML, is a destination too. Raw HTML
+    ``href`` and ``src`` values are not read. A reference link is reported at
+    its use and at its definition.
+    """
+    env: dict[str, Any] = {}
+    uses: list[LinkUse] = []
+    for token in _parser().parse(text, env):
+        if token.type == "inline":
+            uses.extend(_inline_uses(token))
+        elif token.type == "html_block":
+            start = _source_start_line(token)
+            uses.extend(
+                LinkUse(start + token.content.count("\n", 0, offset), url)
+                for offset, url in _bare_urls(token.content)
+            )
+    uses.extend(
+        LinkUse(reference["map"][0] + 1, reference["href"])
+        for reference in env.get("references", {}).values()
+    )
+    return [use for use in uses if use.target]
 
 
 def iter_link_targets(text: str) -> list[LinkUse]:
-    """Return markdown, autolink, and bare-URL destinations from ``text``."""
-    body = _strip_inline_code(_strip_fences(text))
+    """Return unique destinations from ``text``, earliest line first."""
     found: list[LinkUse] = []
-    seen: set[tuple[int, str]] = set()
-
-    def add(index: int, raw: str, *, bare: bool = False) -> None:
-        target = _trim_bare_url(_destination(raw)) if bare else _destination(raw)
-        if not target:
-            return
-        item = (_line_at(body, index), target)
-        if item in seen:
-            return
-        seen.add(item)
-        found.append(LinkUse(*item))
-
-    for match in _INLINE_LINK.finditer(body):
-        raw = match.group("dest") or match.group("imgdest")
-        add(match.start(), raw)
-    for pattern in (_REF_DEF, _AUTOLINK):
-        for match in pattern.finditer(body):
-            add(match.start("dest"), match.group("dest"))
-    for match in _BARE_URL.finditer(body):
-        add(match.start("dest"), match.group("dest"), bare=True)
+    seen: set[LinkUse] = set()
+    for use in sorted(collect_link_uses(text), key=lambda item: item.line):
+        if use not in seen:
+            seen.add(use)
+            found.append(use)
     return found
+
+
+def iter_parsed_inline_tokens(text: str) -> Iterator[Token]:
+    """
+    Yield the inline children of ``text`` after the same parse the checker uses.
+
+    This exists for the test that every active inline rule records a source span.
+    """
+    for token in _parser().parse(text):
+        if token.type == "inline":
+            yield from token.children or ()
 
 
 def is_in_page_anchor(target: str) -> bool:
