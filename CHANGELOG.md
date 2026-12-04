@@ -5,14 +5,26 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-04
+
+### Upgrade
+- **Update in the Marketplace or HACS and restart Home Assistant.** No re-link, no delete
+  and re-add. Entity IDs, registry IDs, areas, automations, dashboards and history are
+  kept. Minimum Home Assistant is unchanged (2026.10.0).
+- Still uses `elke27` 0.6.0 (unchanged from 0.5.0).
+- **Garage doors:** added in 0.2.1 but not yet tested on hardware; see
+  [Garage doors](README.md#garage-doors). Garage hardware testing remains waived (not a
+  pass).
+
 ### Fixed
 - When a multi-zone bypass write fails, including a timeout after the panel already applied
   the change, the integration rolls back the acknowledged and unknown-outcome zones and
   reports the result. Previously a timeout after apply left that zone changed, with no
   rollback and no Repairs issue. On every exit, those zones are written back, their status
-  is read, a persistent Repairs issue is raised for zones that are still changed or
-  unconfirmed, and the error says which zones were restored, still changed, or unconfirmed.
-  The panel's current status wins over a write acknowledgement. If you cancel the action,
+  is read, and a persistent Repairs issue is raised for zones that are still changed or
+  unconfirmed. The error lists which zones were restored, still changed, or unconfirmed,
+  except after a refusal or a missing PIN; those zones are on the Repairs issue. The
+  panel's current status wins over a write acknowledgement. If you cancel the action,
   rollback still runs. The same unknown-outcome case is also fixed for Arm automatic
   ([#222](https://github.com/mitchmitchell/HACS-Elk-E27/pull/222),
   [#216](https://github.com/mitchmitchell/HACS-Elk-E27/issues/216),
@@ -33,6 +45,11 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
   Marketplace install uses **Add from link** and **Install**, with no restart on a
   first install; updates and uninstalls still need a restart. Upgrade and removal
   sections cover both the Marketplace and HACS.
+- Bugs and feature requests now go to the official
+  [ElkProducts/HACS-Elk-E27](https://github.com/ElkProducts/HACS-Elk-E27/issues)
+  issue tracker. The integration documentation link points at the same repository.
+  Development work and pull requests stay on
+  [mitchmitchell/HACS-Elk-E27](https://github.com/mitchmitchell/HACS-Elk-E27).
 
 ## [0.5.0] - 2026-12-03
 
@@ -69,7 +86,7 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
   unrestored zones are listed on the Repairs issue, not in the error. A zone whose write
   timed out after the panel applied it is not rolled back or listed, and an unexpected
   error while rolling back can stop the loop without listing zones; those cases are
-  fixed in [Unreleased]
+  fixed in [0.5.1]
   ([#222](https://github.com/mitchmitchell/HACS-Elk-E27/pull/222),
   [#216](https://github.com/mitchmitchell/HACS-Elk-E27/issues/216),
   [#217](https://github.com/mitchmitchell/HACS-Elk-E27/issues/217),
