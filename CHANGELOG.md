@@ -5,6 +5,12 @@ All notable changes to the Elk E27 Alarm Engine Integration. Full release notes 
 
 ## [Unreleased]
 
+### Fixed
+- When you pick a device class under "Show as" in a zone's entity settings, such as Door,
+  Window or Garage door, the zone now shows Home Assistant's own icons for that choice.
+  Before, the integration's icon always won, so the icon didn't match your choice. Zones
+  without a "Show as" choice keep their current icons.
+
 ## [0.5.2] - 2026-12-05
 
 ### Upgrade
