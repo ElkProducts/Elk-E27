@@ -21,6 +21,7 @@ from elke27_lib import (
     PanelInfo,
     PanelSnapshot,
     ZoneState,
+    redact_for_diagnostics,
 )
 from elke27_lib.client import Elke27Client, Result
 from elke27_lib.events import ConnectionStateChanged
@@ -247,7 +248,9 @@ def link_event(*, connected: bool) -> Elke27Event:
     )
 
 
-def connection_event(*, connected: bool) -> ConnectionStateChanged:
+def connection_event(
+    *, connected: bool, err_msg: str | None = None
+) -> ConnectionStateChanged:
     """Return a library connection event (connected or disconnected)."""
     return ConnectionStateChanged(
         kind="connection",
@@ -257,6 +260,20 @@ def connection_event(*, connected: bool) -> ConnectionStateChanged:
         route=("system", "connection"),
         session_id=None,
         connected=connected,
+        err_msg=err_msg,
+    )
+
+
+def connection_link_event(
+    *, connected: bool, err_msg: str | None = None
+) -> Elke27Event:
+    """Return the CONNECTION event the library hands client.subscribe listeners."""
+    typed = connection_event(connected=connected, err_msg=err_msg)
+    return Elke27Event(
+        event_type=EventType.CONNECTION,
+        data=redact_for_diagnostics(dataclasses.asdict(typed)),
+        seq=1,
+        timestamp=datetime.now(UTC),
     )
 
 
