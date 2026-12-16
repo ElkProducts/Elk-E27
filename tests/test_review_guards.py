@@ -90,7 +90,6 @@ NOQA_CEILING: dict[str, int] = {
     "tests/test_commands.py:SLF001": 1,
     "tests/test_config_flow.py:SLF001:file": 1,
     "tests/test_coordinator.py:SLF001:file": 1,
-    "tests/test_coordinator_client.py:SLF001:file": 1,
     "tests/test_coordinator_d3.py:SLF001:file": 1,
     "tests/test_init.py:SLF001:file": 1,
     "tests/test_services.py:SLF001": 18,
@@ -136,7 +135,6 @@ def test_no_new_noqa_for_private_access_or_broad_except() -> None:
 LEGACY_PRIVATE_IMPORTS: dict[str, int] = {
     "tests/test_area_devices.py": 1,
     "tests/test_arming.py": 1,
-    "tests/test_coordinator_client.py": 1,
     "tests/test_entities.py": 1,
     "tests/test_init.py": 1,
 }
@@ -420,7 +418,6 @@ HAND_BUILT_STATE_CEILING: dict[str, int] = {
     "tests/test_code_rejected_arming.py": 4,
     "tests/test_command_errors.py": 1,
     "tests/test_commands.py": 12,
-    "tests/test_coordinator_client.py": 3,
     "tests/test_coordinator_fallback_races.py": 3,
     "tests/test_empty_snapshot.py": 3,
     "tests/test_entities.py": 19,
@@ -1223,7 +1220,6 @@ PRIVATE_REACH_CEILING: dict[str, int] = {
     "tests/test_area_devices.py": 1,
     "tests/test_arming.py": 1,
     "tests/test_config_flow.py": 1,
-    "tests/test_coordinator_client.py": 1,
     "tests/test_coordinator_d3.py": 4,
     "tests/test_entities.py": 1,
     "tests/test_init.py": 1,
