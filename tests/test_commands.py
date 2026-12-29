@@ -58,7 +58,7 @@ if _HAS_DEPS:
         zone_bypass_label,
     )
     from homeassistant.exceptions import HomeAssistantError
-    from tests.conftest import make_coordinator
+    from tests.conftest import PANEL_MAC, make_coordinator
     from tests.status_snapshot_fake import make_status_read_client
 
 
@@ -74,7 +74,7 @@ def _snapshot(**kwargs: Any) -> PanelSnapshot:
         key: MappingProxyType(value) if isinstance(value, dict) else value
         for key, value in kwargs.items()
     }
-    values.setdefault("panel", PanelInfo(mac="00:11:22:33:44:55"))
+    values.setdefault("panel", PanelInfo(mac=PANEL_MAC))
     return dataclasses.replace(PanelSnapshot.empty(), **values)
 
 
