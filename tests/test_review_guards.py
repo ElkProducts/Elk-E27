@@ -854,8 +854,8 @@ def test_exclusion_entry_lines_requires_hashes_and_rejects_the_yaml_rule() -> No
         '    "tests/fixtures",# why\n]\n'
     )
     lines = source.splitlines()
-    toml_hashes = commentcheck.hash_indexes(source, toml=True)
-    yaml_hashes = commentcheck.hash_indexes(source, toml=False)
+    toml_hashes = commentcheck.hash_indexes(source, syntax="toml")
+    yaml_hashes = commentcheck.hash_indexes(source, syntax="yaml")
     assert commentcheck.exclusion_entry_lines(lines, toml_hashes) == {2, 3}
     assert commentcheck.exclusion_entry_lines(lines, yaml_hashes) == set()
     with pytest.raises(TypeError):
@@ -885,7 +885,9 @@ def test_commentcheck_ceiling_must_match_exactly(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     config = commentcheck.Config.load(cfg)
-    report = commentcheck.compare(config, commentcheck.collect(config))
+    found, unparsed = commentcheck.collect(config)
+    assert unparsed == {}
+    report = commentcheck.compare(config, found)
     assert report == [
         "pkg/a.py: 1 disallowed comments, ceiling 0",
         "  pkg/a.py:1 # why",
@@ -907,10 +909,198 @@ def test_commentcheck_scope_covers_code_tests_scripts_and_config() -> None:
         ".ruff.toml",
         "pytest.ini",
         "config/configuration.yaml",
+        ".gitignore",
+        ".gitattributes",
     ):
         assert expected in scanned
     assert "scripts/loopcheck.py" not in scanned
     assert not any(p.startswith("tests/loopcheck/") for p in scanned)
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "lines"),
+    [
+        ("sample.py", "x = 1  # SPDX-License-Identifier: MIT\n", [1]),
+        ("sample.py", "x = 1  # Copyright 2026 Mitch Mitchell\n", [1]),
+        ("sample.py", "# see SPDX-License-Identifier: MIT for the terms\n", [1]),
+        ("sample.py", "# SPDX-License-Identifier: MIT\n", []),
+        ("sample.py", "# Copyright 2026 Mitch Mitchell\n", []),
+        ("sample.py", "x = 1  #!/usr/bin/env python3\n", [1]),
+        ("sample.yml", "x: 1  # SPDX-License-Identifier: MIT\n", [1]),
+        ("sample.yml", "# note SPDX-License-Identifier: MIT\n", [1]),
+        ("sample.yml", "# SPDX-License-Identifier: MIT\n", []),
+        ("sample.toml", "x = 1  # SPDX-License-Identifier: MIT\n", [1]),
+    ],
+)
+def test_commentcheck_license_comment_stands_alone_and_leads(
+    tmp_path: Path, name: str, source: str, lines: list[int]
+) -> None:
+    """A license comment is allowed only on its own line, starting with the tag (S1)."""
+    sample = tmp_path / name
+    sample.write_text(source, encoding="utf-8")
+    assert [f.line for f in commentcheck.check_file(sample, name)] == lines
+
+
+@pytest.mark.parametrize(
+    ("source", "lines"),
+    [
+        ("name: Mitch's job  # x\n", [1]),
+        ("- Mitch's job  # x\n", [1]),
+        ("run: echo don't  # x\n", [1]),
+        ("a:'b  # x\n", [1]),
+        ("name: 'a # b'\n", []),
+        ("name: 'it''s # b'\n", []),
+        ("name: 'it''s'  # x\n", [1]),
+        ('name: "a \\" # b"\n', []),
+        ('name: "a"  # x\n', [1]),
+        ("- 'a # b'\n", []),
+        ("'a # b': 1\n", []),
+        ('x: [a, "b # c"]\n', []),
+        ("x: {a: 'b # c'}  # x\n", [1]),
+        ("msg: one,'two  # c\n", [1]),
+        ("k: a ['b  # c\n", [1]),
+        ("k: a {'b  # c\n", [1]),
+        ("k: a - 'b  # c\n", [1]),
+        ("k: a ? 'b  # c\n", [1]),
+        ("- a - 'b  # c\n", [1]),
+        ("k: one\n  'two  # c\n", [2]),
+        ('k: "a\n  # in the string"\n', []),
+        ("k: >- # c\n  text # not a comment\n", [1]),
+        ("k: |\n  # inside the block\nz: 1  # d\n", [3]),
+        ("k: 'a'#c\n", [1]),
+        ('k: "a"#c\n', [1]),
+        ("k: [a]#c\n", [1]),
+        ("k: {a: b}#c\n", [1]),
+        ("k: [a,#c\n]\n", [1]),
+        ("\ufeff# c\nk: v\n", [1]),
+        ("\ufeffk: 'a'#c\n", [1]),
+        ("k: a#b\n", []),
+        ("k: http://x/#frag\n", []),
+    ],
+)
+def test_commentcheck_yaml_apostrophe_in_plain_text_is_not_a_quote(
+    tmp_path: Path, source: str, lines: list[int]
+) -> None:
+    """In YAML a quote opens a string only where a scalar can start (S2)."""
+    sample = tmp_path / "sample.yml"
+    sample.write_text(source, encoding="utf-8")
+    assert [f.line for f in commentcheck.check_file(sample, "sample.yml")] == lines
+
+
+@pytest.mark.parametrize(
+    ("source", "lines"),
+    [
+        ('exclude = ["a.py"]  # vendored upstream file kept\n', []),
+        ('extend-exclude = [ "a.py", ]# vendored upstream file kept\n', []),
+        ('exclude = ["a.py"]  # why\n', [1]),
+        ('exclude = ["a.py", "b.py"]  # vendored upstream files kept\n', [1]),
+        ('other = ["a.py"]  # vendored upstream file kept\n', [1]),
+        ("exclude = []  # nothing excluded here yet\n", [1]),
+    ],
+)
+def test_commentcheck_one_line_exclusion_takes_its_reason(
+    tmp_path: Path, source: str, lines: list[int]
+) -> None:
+    """A one-entry exclude list on one line may carry its reason on that line."""
+    sample = tmp_path / "sample.toml"
+    sample.write_text(source, encoding="utf-8")
+    assert [f.line for f in commentcheck.check_file(sample, "sample.toml")] == lines
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "lines"),
+    [
+        (".gitignore", "# artifacts\n__pycache__\nfoo #bar\n", [1]),
+        (".gitignore", " # a pattern, not a comment\n\\#literal\n", []),
+        (".gitattributes", '# why\n* text=auto eol=lf\n"S101" text\n', [1]),
+        (".gitattributes", "# vendored upstream file kept\nexclude = [\n", [1]),
+        (".gitattributes", "  # indented comment here\n* text\n", [1]),
+        (".gitattributes", "\t#x foo\n", [1]),
+        (".gitignore", "  # indented comment here\n*.tmp\n", []),
+        (".gitignore", "\ufeff# c\n*.tmp\n", [1]),
+        (".gitattributes", "\ufeff# c\n* text\n", [1]),
+    ],
+)
+def test_commentcheck_reads_git_dotfiles(
+    tmp_path: Path, name: str, source: str, lines: list[int]
+) -> None:
+    """``.gitignore`` and ``.gitattributes`` are scanned, with no allowances."""
+    sample = tmp_path / name
+    sample.write_text(source, encoding="utf-8")
+    assert commentcheck.in_scope(sample)
+    assert [f.line for f in commentcheck.check_file(sample, name)] == lines
+
+
+@pytest.mark.parametrize("source", ["x: 'unterminated # b\n", "a: [\n", "a: b: c\n"])
+def test_commentcheck_fails_closed_on_yaml_that_does_not_parse(
+    tmp_path: Path, source: str
+) -> None:
+    """An unparseable YAML file fails the check instead of hiding its comments."""
+    bad = tmp_path / "bad.yml"
+    bad.write_text(source, encoding="utf-8")
+    with pytest.raises(commentcheck.YamlError, match=r"^bad\.yml does not parse"):
+        commentcheck.check_file(bad, "bad.yml")
+    cfg = tmp_path / "commentcheck.toml"
+    cfg.write_text(
+        '[tool.elke27.commentcheck]\npaths = ["bad.yml"]\n'
+        '[tool.elke27.commentcheck.ceiling]\n"bad.yml" = 1\n',
+        encoding="utf-8",
+    )
+    assert commentcheck.main(["--config", str(cfg)]) == 1
+
+
+def test_commentcheck_reports_every_unparsed_yaml_file_and_keeps_going(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each YAML file that does not parse is reported, and the scan goes on."""
+    (tmp_path / "a.yml").write_text("a: [\n", encoding="utf-8")
+    (tmp_path / "b.yml").write_text("b: 'open\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text("x = 1  # why\n", encoding="utf-8")
+    cfg = tmp_path / "commentcheck.toml"
+    cfg.write_text(
+        '[tool.elke27.commentcheck]\npaths = ["a.yml", "b.yml", "c.py"]\n'
+        '[tool.elke27.commentcheck.ceiling]\n"a.yml" = 2\n',
+        encoding="utf-8",
+    )
+    found, unparsed = commentcheck.collect(commentcheck.Config.load(cfg))
+    assert sorted(unparsed) == ["a.yml", "b.yml"]
+    assert [f.render() for f in found["c.py"]] == ["c.py:1 # why"]
+    assert commentcheck.main(["--config", str(cfg)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("commentcheck: a.yml does not parse as YAML")
+    assert out[1].startswith("commentcheck: b.yml does not parse as YAML")
+    assert out[2:] == ["c.py: 1 disallowed comments, ceiling 0", "  c.py:1 # why"]
+    assert commentcheck.main(["--config", str(cfg), "--counts"]) == 1
+    captured = capsys.readouterr()
+    assert '"c.py" = 1' in captured.out
+    assert "a.yml does not parse" in captured.err
+
+
+def test_commentcheck_base_without_git_raises_instead_of_blaming_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no git binary the base check errors out; it never says to fetch."""
+    cfg = tmp_path / "commentcheck.toml"
+    cfg.write_text("[tool.elke27.commentcheck]\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        commentcheck.base_ceilings(cfg, "HEAD")
+
+
+def test_lint_workflow_fetches_full_history() -> None:
+    """Lint CI checks out full history, so the comments step finds a merge base."""
+    workflow = _load_workflow(WORKFLOWS / "lint.yml")
+    assert isinstance(workflow, dict)
+    assert set(workflow[True]) == {
+        "push",
+        "pull_request",
+    }
+    checkout = next(
+        step
+        for step in workflow["jobs"]["ruff"]["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["with"]["fetch-depth"] == 0
 
 
 def _one_job(job: object, triggers: object = None) -> list[str]:
