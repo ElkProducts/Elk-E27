@@ -22,6 +22,7 @@ from elke27_lib import (
 from elke27_lib.client import Elke27Client
 from elke27_lib.errors import (
     E27Error,
+    Elke27CommandOutcomeUnknownError,
     Elke27Error,
     Elke27LinkRequiredError,
     Elke27PinRequiredError,
@@ -149,7 +150,7 @@ class Elke27DataUpdateCoordinator(DataUpdateCoordinator[PanelSnapshot]):
         )
         self._host: str = entry.data[CONF_HOST]
         self._port: int = entry.data[CONF_PORT]
-        self._link_keys_json: dict[str, str] = entry.data[CONF_LINK_KEYS_JSON]
+        self._link_keys_data: dict[str, str] = entry.data[CONF_LINK_KEYS_JSON]
         self._integration_id: str = entry.data[CONF_INTEGRATION_ID]
         self._panel_name = _panel_name_from_entry(entry.data.get(CONF_PANEL))
         self._client: Elke27Client | None = None
@@ -371,7 +372,7 @@ class Elke27DataUpdateCoordinator(DataUpdateCoordinator[PanelSnapshot]):
         async with self._connect_lock:
             await self._async_disconnect()
             try:
-                link_keys = LinkKeys.from_json(self._link_keys_json)
+                link_keys = LinkKeys.from_json(self._link_keys_data)
             except (AttributeError, TypeError, ValueError) as err:
                 # Stored link keys that cannot be read need a relink, not retries.
                 msg = "Stored link keys are invalid; relink required"
@@ -1628,10 +1629,8 @@ def _confirmed_area_ids(event: Any) -> tuple[int, ...]:
 
 
 def _is_outcome_unknown(err: BaseException) -> bool:
-    """Return True for Elke27CommandOutcomeUnknownError (elke27 0.3.14+)."""
-    return any(
-        cls.__name__ == "Elke27CommandOutcomeUnknownError" for cls in type(err).__mro__
-    )
+    """Return True when elke27 could not tell whether the command took effect."""
+    return isinstance(err, Elke27CommandOutcomeUnknownError)
 
 
 def _log_command_failure(

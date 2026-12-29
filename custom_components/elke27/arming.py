@@ -18,6 +18,7 @@ from elke27_lib.errors import (
 from homeassistant.exceptions import HomeAssistantError
 
 from .errors import (
+    PANEL_CODE_ERRORS,
     arm_mode_not_supported_error,
     code_all_zero_error,
     code_not_numeric_error,
@@ -177,10 +178,11 @@ def is_definitive_refusal(err: BaseException) -> bool:
     and Elke27AuthError (raised for arm only by elke27's pre-send PIN check).
     Not definitive, because the panel may have acted: timeouts, dropped or
     not-ready sessions (Elke27ConnectionError can also come from the receive
-    path), Elke27LinkRequiredError (not reachable from an arm in elke27, so kept
-    conservative), the generic "Failed to arm area." protocol error, and any
-    unknown error. "Already armed" (11028) is a panel code but must not cause a
-    rollback; callers check is_already_armed_refusal first.
+    path), Elke27LinkRequiredError or Elke27LinkSlotsFullError without a panel
+    error code (a coded one is a panel refusal), the generic "Failed to arm
+    area." protocol error, and any unknown error. "Already armed" (11028) is a
+    panel code but must not cause a rollback; callers check
+    is_already_armed_refusal first.
     """
     if isinstance(
         err,
@@ -193,7 +195,7 @@ def is_definitive_refusal(err: BaseException) -> bool:
         ),
     ):
         return True
-    if getattr(err, "panel_error_code", None) is not None:
+    if isinstance(err, PANEL_CODE_ERRORS) and err.panel_error_code is not None:
         return True
     if isinstance(err, HomeAssistantError):
         cause = err.__cause__
