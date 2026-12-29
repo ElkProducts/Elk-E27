@@ -31,9 +31,11 @@ first non-blank character is ``#``.
 Every other comment is a finding. Existing findings are frozen per file in the
 ``ceiling`` table of ``[tool.elke27.commentcheck]``; the counts must match
 exactly, so a fixed comment lowers its entry in the same change. Ceilings only
-go down: with ``--base REF`` the ceilings are compared with the ones in
-``commentcheck.toml`` at ``REF``, and a raised ceiling, or a new path with a
-ceiling above 0, fails. A base that cannot be read fails too.
+go down and the scope only grows: with ``--base REF`` the config is compared with
+``commentcheck.toml`` at ``REF``, and a raised ceiling, a new path with a ceiling
+above 0, a new ``exclude`` entry the base did not already exclude, or a dropped
+``paths`` entry that still exists and is no longer covered fails. A base that
+cannot be read fails too.
 
 Usage: ``python scripts/commentcheck.py [--config commentcheck.toml] [--base REF]``.
 Prints ``path:line text`` for each finding in a file over its ceiling, names
@@ -119,13 +121,22 @@ class Config:
     @classmethod
     def load(cls, config_file: Path) -> Config:
         """Read ``[tool.elke27.commentcheck]`` from a TOML file."""
-        section = _section(config_file.read_text(encoding="utf-8"))
+        return cls.parse(config_file, config_file.read_text(encoding="utf-8"))
+
+    @classmethod
+    def parse(cls, config_file: Path, text: str) -> Config:
+        """Read ``[tool.elke27.commentcheck]`` from the TOML text of ``config_file``."""
+        section = _section(text)
         return cls(
             root=config_file.resolve().parent,
             paths=list(section.get("paths", [])),
             exclude=list(section.get("exclude", [])),
             ceiling=_ceiling(section),
         )
+
+    def covers(self, rel: str) -> bool:
+        """Return True when ``rel`` is a configured path or under one."""
+        return any(rel == p or rel.startswith(f"{p.rstrip('/')}/") for p in self.paths)
 
     def excluded(self, rel: str) -> bool:
         """Return True when ``rel`` is an excluded file or under an excluded dir."""
@@ -517,9 +528,9 @@ def git_output(root: Path, *args: str) -> str | None:
     return asyncio.run(_git_exec(root, args))
 
 
-def base_ceilings(config_file: Path, base: str) -> dict[str, int]:
+def base_config(config_file: Path, base: str) -> Config:
     """
-    Return the ceiling table of ``config_file`` as committed at ``base``.
+    Return ``config_file`` as committed at ``base``.
 
     Raises BaseError when ``base`` does not name a commit or the config file is
     not in it.
@@ -538,14 +549,30 @@ def base_ceilings(config_file: Path, base: str) -> dict[str, int]:
     if text is None:
         msg = f"commentcheck: {config_file.name} is not in base {sha[:12]}"
         raise BaseError(msg)
-    return _ceiling(_section(text))
+    return Config.parse(config_file, text)
 
 
-def raised(config: Config, base: dict[str, int]) -> list[str]:
-    """Report lines for every ceiling above its base value or new and above 0."""
-    report: list[str] = []
+def raised(config: Config, base: Config) -> list[str]:
+    """
+    Report every way ``config`` loosens the check compared with ``base``.
+
+    A ceiling above its base value, a new path with a ceiling above 0, an entry
+    added to ``exclude`` that the base did not already exclude, and an entry
+    dropped from ``paths`` that still exists on disk and no remaining entry
+    covers all count.
+    """
+    report = [
+        f"paths: {entry} was removed; the scanned scope only grows"
+        for entry in sorted(set(base.paths) - set(config.paths))
+        if (config.root / entry).exists() and not config.covers(entry)
+    ]
+    report += [
+        f"exclude: {entry} was added; the scanned scope only grows"
+        for entry in sorted(set(config.exclude) - set(base.exclude))
+        if not base.excluded(entry)
+    ]
     for rel, limit in sorted(config.ceiling.items()):
-        before = base.get(rel)
+        before = base.ceiling.get(rel)
         if before is None and limit > 0:
             report.append(f"{rel}: new ceiling {limit}; a new path starts at 0")
         elif before is not None and limit > before:
@@ -580,7 +607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = [*unparsed.values(), *compare(config, found, skip=unparsed)]
     if args.base is not None:
         try:
-            report += raised(config, base_ceilings(args.config, args.base))
+            report += raised(config, base_config(args.config, args.base))
         except BaseError as error:
             report.append(str(error))
     for line in report:
