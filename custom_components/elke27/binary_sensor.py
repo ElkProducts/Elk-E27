@@ -7,11 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.binary_sensor.const import BinarySensorDeviceClass
+from homeassistant.const import Platform
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .const import DOMAIN
 from .coordinator import Elke27DataUpdateCoordinator
 from .entity import (
     area_has_device,
+    async_reconcile_inventory,
     build_unique_id,
     device_info_for_zone,
     snapshot_is_full,
@@ -78,7 +82,7 @@ _DEVICE_CLASS_BY_DEFINITION: dict[str, BinarySensorDeviceClass] = {
 
 
 async def async_setup_entry(
-    _hass: HomeAssistant,
+    hass: HomeAssistant,
     entry: Elke27ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
@@ -139,8 +143,46 @@ async def async_setup_entry(
         if entities:
             async_add_entities(entities)
 
-    _async_add_zones()
-    entry.async_on_unload(coordinator.async_add_listener(_async_add_zones))
+    reconciled: frozenset[int] | None = None
+    previous: frozenset[int] | None = None
+
+    def _async_forget_deleted(zones: frozenset[int]) -> None:
+        """Forget listed zones the last inventory left out whose entity is gone."""
+        if previous is None:
+            return
+        registry = er.async_get(hass)
+        base = unique_base(coordinator, entry)
+        for zone_id in [z for z in known_ids if z in zones and z not in previous]:
+            unique_id = build_unique_id(base, zone_id)
+            if (
+                registry.async_get_entity_id(Platform.BINARY_SENSOR, DOMAIN, unique_id)
+                is None
+            ):
+                known_ids.discard(zone_id)
+
+    def _async_update() -> None:
+        """
+        Add zones, and reconcile each session's inventory once.
+
+        The last reconciled zone set is cleared while a snapshot has no
+        inventory, so every new session reconciles once. The previous set is
+        kept across that gap to find zones deleted while they were retired.
+        """
+        nonlocal reconciled, previous
+        snapshot = coordinator.data
+        inventory = snapshot.inventory
+        zones = None if inventory is None else inventory.zones
+        if zones is None or zones == reconciled:
+            reconciled = zones
+            _async_add_zones()
+            return
+        _async_forget_deleted(zones)
+        _async_add_zones()
+        async_reconcile_inventory(hass, entry, snapshot, Platform.BINARY_SENSOR, zones)
+        reconciled = previous = zones
+
+    _async_update()
+    entry.async_on_unload(coordinator.async_add_listener(_async_update))
 
 
 class Elke27ZoneBinarySensor(
@@ -178,7 +220,6 @@ class Elke27ZoneBinarySensor(
             zone_id,
         )
         self._attr_device_info = device_info_for_zone(coordinator, entry, zone)
-        self._missing_logged = False
         self._attr_device_class = _zone_device_class(zone_definition)
 
     @property
@@ -186,7 +227,6 @@ class Elke27ZoneBinarySensor(
         """Return if the zone is open."""
         zone = _get_zone(self.coordinator.data, self._zone_id)
         if zone is None:
-            self._log_missing()
             return None
         open_state = zone.open
         if open_state is None:
@@ -233,18 +273,7 @@ class Elke27ZoneBinarySensor(
     @property
     def available(self) -> bool:
         """Return if the entity is available."""
-        return (
-            super().available
-            and self.coordinator.is_ready
-            and _get_zone(self.coordinator.data, self._zone_id) is not None
-        )
-
-    def _log_missing(self) -> None:
-        """Log when the zone snapshot is missing."""
-        if self._missing_logged:
-            return
-        self._missing_logged = True
-        _LOGGER.debug("Zone %s missing from snapshot", self._zone_id)
+        return super().available and self.coordinator.is_ready
 
 
 def _get_zone(snapshot: PanelSnapshot, zone_id: int) -> ZoneState | None:
